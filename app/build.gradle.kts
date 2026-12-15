@@ -12,11 +12,11 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.phoneuse"
-        minSdk = 30
+        applicationId = "com.nova.assistant"
+        minSdk = 29
         targetSdk = 36
         versionCode = 10
-        versionName = "0.0.10"
+        versionName = "0.0.10-nova"
     }
 
     // The release key stays outside the repository: in ~/.openphoneuse/keystore.properties on the maintainer's
