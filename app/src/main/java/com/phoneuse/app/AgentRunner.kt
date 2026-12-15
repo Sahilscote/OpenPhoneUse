@@ -511,9 +511,11 @@ class AgentRunner(
                             TimedUserGate(gate, TimedUserGate.ROUTINE_TIMEOUT_MS)
                         }
                     },
-                    if (Environment.isExternalStorageManager()) {
-                        FileTools(Environment.getExternalStorageDirectory(), AndroidExifReader())
-                    } else {
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R && Environment.isExternalStorageManager()) {
+                                             FileTools(Environment.getExternalStorageDirectory(), AndroidExifReader())
+                    }
+                    
+                    else {
                         null
                     },
                     trustUserAuthorized = source.trustsUserAuthorized(routine) && !suggested,
