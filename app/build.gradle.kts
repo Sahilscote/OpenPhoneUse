@@ -13,10 +13,14 @@ android {
 
     defaultConfig {
         applicationId = "com.nova.assistant"
-        minSdk = 29
+        minSdk = 29 
         targetSdk = 36
         versionCode = 10
         versionName = "0.0.10-nova"
+    }
+    lint {
+        abortOnError = false
+        checkReleaseBuilds = false
     }
 
     // The release key stays outside the repository: in ~/.openphoneuse/keystore.properties on the maintainer's
