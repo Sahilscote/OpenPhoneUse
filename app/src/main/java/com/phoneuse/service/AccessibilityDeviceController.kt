@@ -10,43 +10,44 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.util.DisplayMetrics
 import android.view.Display
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction
-import com.phoneuse.agent.QuickSettle
 import com.phoneuse.agent.AppInfo
 import com.phoneuse.agent.DeviceController
 import com.phoneuse.agent.GlobalAction
+import com.phoneuse.agent.QuickSettle
 import com.phoneuse.agent.ScreenMark
-import com.phoneuse.agent.TwoFingerGesture
 import com.phoneuse.agent.ServiceUnavailableException
+import com.phoneuse.agent.SettleKind
+import com.phoneuse.agent.TwoFingerGesture
 import com.phoneuse.overlay.HandoffControls
 import com.phoneuse.overlay.HandoffWindows
-import com.phoneuse.screen.ScreenSnapshot
+import com.phoneuse.screen.Bounds
 import com.phoneuse.screen.ScreenBusy
+import com.phoneuse.screen.ScreenSnapshot
 import com.phoneuse.screen.TreeCompressor
-import com.phoneuse.agent.SettleKind
-import android.os.SystemClock
 import com.phoneuse.screen.UiNode
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
 import kotlinx.coroutines.asExecutor
-import com.phoneuse.screen.Bounds
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import java.net.URISyntaxException
-
 import kotlin.coroutines.resume
 
 /**
@@ -72,8 +73,17 @@ class AccessibilityDeviceController(
     private suspend fun <T> passThrough(starts: List<Pair<Int, Int>>, block: suspend () -> T): T =
         overlay.let { o -> if (o != null) o.passThrough(starts, block) else block() }
 
-    private fun displayBounds(s: PhoneUseAccessibilityService): Rect =
-        (s.getSystemService(Context.WINDOW_SERVICE) as WindowManager).currentWindowMetrics.bounds
+    private fun displayBounds(s: PhoneUseAccessibilityService): Rect {
+        val wm = s.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            wm.currentWindowMetrics.bounds
+        } else {
+            val dm = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay.getRealMetrics(dm)
+            Rect(0, 0, dm.widthPixels, dm.heightPixels)
+        }
+    }
 
     /**
      * A screen read: when it started and finished (uptime ms) and what it saw ([snap] may be truncated); its
@@ -205,9 +215,11 @@ class AccessibilityDeviceController(
 
     override suspend fun screenshot(): ByteArray? = markedScreenshot(emptyList())
 
-    override suspend fun canCaptureScreen(): Boolean = capture(copyPixels = false) == ShotResult.Allowed
+    override suspend fun canCaptureScreen(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && capture(copyPixels = false) == ShotResult.Allowed
 
     override suspend fun markedScreenshot(marks: List<ScreenMark>): ByteArray? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         val bitmap = (capture(copyPixels = true) as? ShotResult.Ok)?.bitmap ?: return null
         val longest = maxOf(bitmap.width, bitmap.height)
         val scaled = if (longest > MAX_EDGE) {
@@ -236,6 +248,7 @@ class AccessibilityDeviceController(
     }
 
     private suspend fun capture(copyPixels: Boolean): ShotResult {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return ShotResult.Error(-3)
         val s = service()
         val run: suspend () -> ShotResult = {
             val first = takeScreenshotOnce(s, copyPixels)
@@ -252,8 +265,9 @@ class AccessibilityDeviceController(
     private suspend fun takeScreenshotOnce(s: PhoneUseAccessibilityService, copyPixels: Boolean): ShotResult =
         withTimeoutOrNull(SCREENSHOT_TIMEOUT_MS) { takeScreenshotUnbounded(s, copyPixels) } ?: ShotResult.Error(-2)
 
-    private suspend fun takeScreenshotUnbounded(s: PhoneUseAccessibilityService, copyPixels: Boolean): ShotResult =
-        suspendCancellableCoroutine { cont ->
+    private suspend fun takeScreenshotUnbounded(s: PhoneUseAccessibilityService, copyPixels: Boolean): ShotResult {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return ShotResult.Error(-3)
+        return suspendCancellableCoroutine { cont ->
             s.takeScreenshot(
                 Display.DEFAULT_DISPLAY,
                 SHOT_EXECUTOR,
@@ -284,6 +298,7 @@ class AccessibilityDeviceController(
                 },
             )
         }
+    }
 
     override suspend fun tap(x: Int, y: Int): Boolean {
         overlay?.showTouch(x, y)
@@ -364,17 +379,29 @@ class AccessibilityDeviceController(
 
     /** The screen and its system gesture strips, at least [EDGE_SIDE_DP] / [EDGE_TOP_DP] / [EDGE_BOTTOM_DP] wide. */
     private fun edges(s: PhoneUseAccessibilityService): EdgeGuard.Edges {
-        val metrics = (s.getSystemService(Context.WINDOW_SERVICE) as WindowManager).currentWindowMetrics
-        val gestures = metrics.windowInsets.getInsets(WindowInsets.Type.systemGestures())
+        val wm = s.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val density = s.resources.displayMetrics.density
         fun dp(v: Int) = (v * density).toInt()
-        return EdgeGuard.Edges(
-            metrics.bounds.width(),
-            metrics.bounds.height(),
-            side = maxOf(gestures.left, gestures.right, dp(EDGE_SIDE_DP)),
-            top = maxOf(gestures.top, dp(EDGE_TOP_DP)),
-            bottom = maxOf(gestures.bottom, dp(EDGE_BOTTOM_DP)),
-        )
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val metrics = wm.currentWindowMetrics
+            val gestures = metrics.windowInsets.getInsets(WindowInsets.Type.systemGestures())
+            EdgeGuard.Edges(
+                metrics.bounds.width(),
+                metrics.bounds.height(),
+                side = maxOf(gestures.left, gestures.right, dp(EDGE_SIDE_DP)),
+                top = maxOf(gestures.top, dp(EDGE_TOP_DP)),
+                bottom = maxOf(gestures.bottom, dp(EDGE_BOTTOM_DP)),
+            )
+        } else {
+            val bounds = displayBounds(s)
+            EdgeGuard.Edges(
+                bounds.width(),
+                bounds.height(),
+                side = dp(EDGE_SIDE_DP),
+                top = dp(EDGE_TOP_DP),
+                bottom = dp(EDGE_BOTTOM_DP),
+            )
+        }
     }
 
     private fun keepOffEdges(s: PhoneUseAccessibilityService, stroke: EdgeGuard.Stroke): EdgeGuard.Stroke {
@@ -401,353 +428,4 @@ class AccessibilityDeviceController(
         }
         return GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, ms.coerceIn(MIN_GESTURE_MS, MAX_GESTURE_MS)))
-            .build()
-    }
-
-    /**
-     * Dispatches [gesture] ([ms] long) and waits for its result, at most [ms] + [GESTURE_SLACK_MS]: a callback
-     * that never comes (service disconnected, screen turned off) counts as failure instead of hanging the run
-     * with the blocker letting touches through.
-     */
-    private suspend fun dispatch(gesture: GestureDescription, ms: Long): Boolean {
-        val s = service()
-        val limit = ms.coerceIn(MIN_GESTURE_MS, MAX_GESTURE_MS) + GESTURE_SLACK_MS
-        return withTimeoutOrNull(limit) { dispatchUnbounded(s, gesture) } ?: false
-    }
-
-    private suspend fun dispatchUnbounded(s: PhoneUseAccessibilityService, gesture: GestureDescription): Boolean {
-        return suspendCancellableCoroutine { cont ->
-            val accepted = s.dispatchGesture(
-                gesture,
-                object : AccessibilityService.GestureResultCallback() {
-                    override fun onCompleted(gestureDescription: GestureDescription?) {
-                        if (cont.isActive) cont.resume(true)
-                    }
-
-                    override fun onCancelled(gestureDescription: GestureDescription?) {
-                        if (cont.isActive) cont.resume(false)
-                    }
-                },
-                mainHandler,
-            )
-            if (!accepted && cont.isActive) cont.resume(false)
-        }
-    }
-
-    override suspend fun setText(node: UiNode, text: String): Boolean {
-        val s = service()
-        val reader = AccessibilityTreeReader(s)
-        val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
-        }
-        val live = reader.resolve(node)
-        if (live != null && live.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return true
-        // Fallback: tap the field and type into whatever took input focus, if it is safe to.
-        val d = displayBounds(s)
-        val b = node.bounds.clippedTo(d.width(), d.height())
-        if (!tap(b.centerX, b.centerY)) return false
-        delay(200)
-        val focused = s.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
-        val ownWindow = focused.packageName?.toString() == AccessibilityTreeReader.OWN_PACKAGE
-        if (focused.isPassword || !focused.isEditable || ownWindow) return false
-        // Only the field that was tapped: a missed tap leaves focus where it was, and that field's text must not
-        // be replaced.
-        val fr = Rect()
-        focused.getBoundsInScreen(fr)
-        if (!Bounds(fr.left, fr.top, fr.right, fr.bottom).intersects(node.bounds)) return false
-        return focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-    }
-
-    override suspend fun imeEnter(node: UiNode): Boolean {
-        val live = AccessibilityTreeReader(service()).resolve(node) ?: return false
-        return live.performAction(AccessibilityAction.ACTION_IME_ENTER.id)
-    }
-
-    override suspend fun scroll(node: UiNode?, direction: String): Boolean {
-        val s = service()
-        if (direction !in DIRECTIONS) return false
-        if (node != null) {
-            val live = AccessibilityTreeReader(s).resolve(node)
-            if (live != null) {
-                val directional = when (direction) {
-                    "up" -> AccessibilityAction.ACTION_SCROLL_UP
-                    "down" -> AccessibilityAction.ACTION_SCROLL_DOWN
-                    "left" -> AccessibilityAction.ACTION_SCROLL_LEFT
-                    else -> AccessibilityAction.ACTION_SCROLL_RIGHT
-                }
-                val done = if (live.actionList.contains(directional)) {
-                    live.performAction(directional.id)
-                } else {
-                    val generic = if (direction == "down" || direction == "right") {
-                        AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
-                    } else {
-                        AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-                    }
-                    live.performAction(generic)
-                }
-                if (done) return true
-            }
-            val b = node.bounds
-            val d = displayBounds(s)
-            val l = maxOf(b.left, 0)
-            val t = maxOf(b.top, 0)
-            val r = minOf(b.right, d.width())
-            val bt = minOf(b.bottom, d.height())
-            if (r <= l || bt <= t) return false
-            return swipeInside(l, t, r, bt, direction)
-        }
-        val m = displayBounds(s)
-        return swipeInside(0, 0, m.width(), m.height(), direction)
-    }
-
-    /** "down" reveals content further down, so the finger moves up. Uses the middle 60% of the box. */
-    private suspend fun swipeInside(l: Int, t: Int, r: Int, b: Int, direction: String): Boolean {
-        val cx = (l + r) / 2
-        val cy = (t + b) / 2
-        val dx = ((r - l) * 0.3f).toInt()
-        val dy = ((b - t) * 0.3f).toInt()
-        return when (direction) {
-            "down" -> swipe(cx, cy + dy, cx, cy - dy)
-            "up" -> swipe(cx, cy - dy, cx, cy + dy)
-            "right" -> swipe(cx + dx, cy, cx - dx, cy)
-            "left" -> swipe(cx - dx, cy, cx + dx, cy)
-            else -> false
-        }
-    }
-
-    override suspend fun globalAction(action: GlobalAction): Boolean {
-        val code = when (action) {
-            GlobalAction.BACK -> AccessibilityService.GLOBAL_ACTION_BACK
-            GlobalAction.HOME -> AccessibilityService.GLOBAL_ACTION_HOME
-            GlobalAction.RECENTS -> AccessibilityService.GLOBAL_ACTION_RECENTS
-            GlobalAction.NOTIFICATIONS -> AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS
-            GlobalAction.QUICK_SETTINGS -> AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS
-        }
-        val s = service()
-        // BACK and friends must reach the app, not a focused dock text field.
-        overlay?.releaseInputFocus()
-        return s.performGlobalAction(code)
-    }
-
-    override fun playingOrInCall(): Boolean {
-        val audio = PhoneUseAccessibilityService.instance?.getSystemService(AudioManager::class.java) ?: return false
-        return audio.isMusicActive || audio.mode == AudioManager.MODE_IN_CALL || audio.mode == AudioManager.MODE_IN_COMMUNICATION
-    }
-
-    override suspend fun launchApp(packageName: String, fresh: Boolean): Boolean {
-        val s = service()
-        val intent = s.packageManager.getLaunchIntentForPackage(packageName) ?: return false
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        // Clears the app's back stack, so a finished booking or an old search from last time is not the first screen.
-        if (fresh) intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK)
-        return start(s, intent)
-    }
-
-    /**
-     * Supports intent: URIs, bare Settings actions (android.settings.X) and anything ACTION_VIEW opens. Never our
-     * own screens or files ([OpenUriPolicy]); an intent: URI loses its selector, clip data and launch flags (no
-     * FLAG_GRANT_* that would hand our files to another app).
-     */
-    override suspend fun openUri(uri: String): Boolean {
-        val s = service()
-        if (OpenUriPolicy.refusal(uri, s.packageName) != null) return false
-        val intent = try {
-            when {
-                uri.startsWith("intent:") -> Intent.parseUri(uri, Intent.URI_INTENT_SCHEME).apply {
-                    selector = null
-                    clipData = null
-                }
-                SETTINGS_ACTION.matches(uri) -> Intent(uri)
-                else -> Intent(Intent.ACTION_VIEW, Uri.parse(uri))
-            }
-        } catch (_: URISyntaxException) {
-            return false
-        }
-        // Checked again on the parsed intent, whatever spelling the URI used.
-        if (intent.component?.packageName == s.packageName || intent.`package` == s.packageName) return false
-        if (intent.data?.authority?.startsWith(s.packageName) == true) return false
-        intent.flags = OpenUriPolicy.launchFlags(intent.action)
-        return start(s, intent)
-    }
-
-    private fun start(s: PhoneUseAccessibilityService, intent: Intent): Boolean =
-        try {
-            s.startActivity(intent)
-            true
-        } catch (_: ActivityNotFoundException) {
-            false
-        } catch (_: SecurityException) {
-            false
-        } catch (_: IllegalArgumentException) {
-            false
-        }
-
-    override suspend fun installedApps(): List<AppInfo> {
-        val pm = service().packageManager
-        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        return withContext(Dispatchers.Default) {
-            pm.queryIntentActivities(intent, 0)
-                .distinctBy { it.activityInfo.packageName }
-                .map { AppInfo(it.activityInfo.packageName, it.loadLabel(pm).toString()) }
-        }
-    }
-
-    /** A plain screen read: a short quiet (or a stable tree, not while loading), capped by [timeoutMs]. */
-    override suspend fun waitForIdle(timeoutMs: Long) {
-        val scaled = SETTLE.scaled(SettleSpeed.scale)
-        val policy = scaled.copy(capMs = minOf(scaled.capMs, timeoutMs))
-        settledSample = null
-        minStart = SystemClock.uptimeMillis()
-        lastSettled = service().idleWaiter.settle(policy, waitForChange = false, sample = ::sample)
-    }
-
-    override suspend fun settleAfterAction(baseline: String?, kind: SettleKind): String {
-        val (policy, _) = policies(kind, quick = false)
-        return settle(policy.scaled(SettleSpeed.scale), baseline) + awaitAppWindow()
-    }
-
-    override suspend fun settleQuick(baseline: String?, kind: SettleKind): QuickSettle {
-        val start = SystemClock.uptimeMillis()
-        val (quick, full) = policies(kind, quick = true)
-        val scale = SettleSpeed.scale
-        val how = settle(quick.scaled(scale), baseline) + awaitAppWindow()
-        val remaining = full.scaled(scale).capMs - (SystemClock.uptimeMillis() - start)
-        return QuickSettle(how, remaining.coerceAtLeast(0))
-    }
-
-    /** The policy for [kind] (quick or full) and the full one. */
-    private fun policies(kind: SettleKind, quick: Boolean): Pair<SettlePolicy, SettlePolicy> {
-        val full = when (kind) {
-            SettleKind.ACTION -> SETTLE
-            SettleKind.APP -> APP_SETTLE
-            SettleKind.LINK -> LINK_SETTLE
-        }
-        if (!quick) return full to full
-        return when (kind) {
-            SettleKind.ACTION -> QUICK_SETTLE
-            SettleKind.APP -> QUICK_APP_SETTLE
-            SettleKind.LINK -> QUICK_LINK_SETTLE
-        } to full
-    }
-
-    /** One settle after an action; [baseline] is the model text of the screen it acted on. */
-    private suspend fun settle(policy: SettlePolicy, baseline: String?): String {
-        val waiter = service().idleWaiter
-        settledSample = null
-        minStart = SystemClock.uptimeMillis()
-        // The samples hash structure, not text: find the baseline's structural hash among the screens shown.
-        val base = baseline?.let { shownStability(it.hashCode()) }
-        val how = waiter.settle(policy, waitForChange = true, baseline = base, sample = ::sample)
-        lastSettled = how
-        return how.name.lowercase()
-    }
-
-    /**
-     * Waits (up to [APP_WINDOW_WAIT_MS]) while no app window is up: one activity handing over to the next, or an
-     * app still starting after the settle gave up on events. Reading then would show only the status bar. Returns
-     * "" when there was an app window right away, else "+window" with the wait, for the step timings. A window
-     * with nothing in it yet (a new page not laid out) counts as none. The read is the one the settle left
-     * running, if any, and is kept for the model's read right after (see [snapshot]).
-     */
-    private suspend fun awaitAppWindow(): String {
-        val kept = settledSample
-        if (kept != null && !kept.snap.truncated && hasWindow(kept.snap)) return ""
-        val s = service()
-        val start = SystemClock.uptimeMillis()
-        var polls = 0
-        while (true) {
-            val snap = read(s, notBefore = minStart, whole = true).snap
-            val waited = SystemClock.uptimeMillis() - start
-            if (hasWindow(snap)) return if (polls == 0) "" else "+window${waited}ms"
-            if (waited >= APP_WINDOW_WAIT_MS) return "+nowindow"
-            // A window that stays empty may be a game or camera view: wait for it only briefly.
-            if (snap.packageName != null && waited >= BLANK_WAIT_MS) return "+blank"
-            polls++
-            delay(APP_WINDOW_POLL_MS)
-            // The next poll must read the screen anew.
-            minStart = SystemClock.uptimeMillis()
-        }
-    }
-
-    private fun hasWindow(snap: ScreenSnapshot) = snap.ownAppInFront || (snap.packageName != null && !ScreenBusy.isBlank(snap))
-
-    /**
-     * The hash of the screen text the model would see now, for the speculation watch (see ScreenWatch): while
-     * the screen is structurally the one last handed out (only animations, coordinates or clock digits moved),
-     * that read's text hash, so an animating map or player does not count as a change. Null when the read could
-     * not finish in time (the watch then stops).
-     */
-    override suspend fun screenHash(): Int? {
-        val s = service()
-        val live = read(s, SystemClock.uptimeMillis() + SCREEN_HASH_BUDGET_MS)
-        if (live.snap.truncated) return null
-        val last = synchronized(shown) { shown.firstOrNull() }
-        return if (last != null && last.stability == live.stability) last.textHash else live.textHash
-    }
-
-    /** A settle sample, read by [deadline]: the structural hash of the app windows and whether it is loading. */
-    private suspend fun sample(deadline: Long): ScreenSample {
-        val s = service()
-        val r = read(s, deadline, notBefore = minStart)
-        val snap = r.snap
-        return ScreenSample(if (snap.truncated) 0 else r.stability, ScreenBusy.isBusy(snap), snap.truncated)
-    }
-
-    private companion object {
-        /** How far up from the named element a clickable parent is looked for (a label inside a list row). */
-        const val CLICK_PARENT_DEPTH = 3
-        const val TAP_MS = 50L
-        const val APP_WINDOW_WAIT_MS = 2000L
-        const val APP_WINDOW_POLL_MS = 100L
-
-        /** How long a window with nothing in it is waited for (a page not laid out yet). */
-        const val BLANK_WAIT_MS = 1000L
-        const val LONG_PRESS_MS = 600L
-        const val MAX_EDGE = 1280
-        const val MIN_GESTURE_MS = 1L
-        const val MAX_GESTURE_MS = 10_000L
-        /** A swipe starting this close to an edge reads as 뒤로가기 / 알림창 / 홈 (Samsung's back strip can be wide). */
-        const val EDGE_SIDE_DP = 40
-        const val EDGE_TOP_DP = 48
-        const val EDGE_BOTTOM_DP = 56
-        val DIRECTIONS = setOf("up", "down", "left", "right")
-        val SETTINGS_ACTION = Regex("""^android\.settings\.[A-Z_]+$""")
-        val SETTLE = SettlePolicy()
-
-        /**
-         * Opening an app: a cold start can sit on a quiet splash screen, so a stable screen counts only after
-         * [SettlePolicy.firstEventMs]; before that only quiet ends the wait.
-         */
-        val APP_SETTLE = SettlePolicy(firstEventMs = 1500, quietMs = 300, capMs = 3000, animatedCapMs = 2000, sampleFromMs = 1500)
-
-        /** Opening a link or intent: like an app, but a link that changes nothing gives up after 800 ms. */
-        val LINK_SETTLE = SettlePolicy(firstEventMs = 800, quietMs = 300, capMs = 3000, animatedCapMs = 1500, sampleFromMs = 800)
-
-        /**
-         * Quick settles for speculative steps (see [Speculation]): they end at the first quiet point or a short
-         * cap, and the agent loop watches the screen for the rest of the full settle while the model thinks.
-         */
-        val QUICK_SETTLE = SettlePolicy(firstEventMs = 250, quietMs = 150, capMs = 600, animatedCapMs = 400)
-        val QUICK_APP_SETTLE = SettlePolicy(firstEventMs = 600, quietMs = 300, capMs = 1200, animatedCapMs = 900, sampleFromMs = 600)
-        val QUICK_LINK_SETTLE = SettlePolicy(firstEventMs = 400, quietMs = 300, capMs = 1200, animatedCapMs = 800, sampleFromMs = 400)
-
-        /** How old a settle sample may be and still stand in for the read after the settle. */
-        const val SAMPLE_REUSE_MS = 400L
-
-        /** After a settle that gave up (CAP / ANIMATED), a sample this fresh stands in even though events came. */
-        const val CAP_REUSE_MS = 250L
-
-        /** The longest a model read may take; it is cut short (marked truncated) after that. */
-        const val READ_BUDGET_MS = 4000L
-
-        /** The speculation watch's reads give up sooner: an unfinished one just stops the watch. */
-        const val SCREEN_HASH_BUDGET_MS = 400L
-
-        /** The screens handed out recently, to find a settle baseline's structural hash. */
-        const val SHOWN_KEPT = 4
-
-        const val GESTURE_SLACK_MS = 2000L
-        const val SCREENSHOT_TIMEOUT_MS = 3000L
-        val SHOT_EXECUTOR: java.util.concurrent.Executor = Dispatchers.Default.asExecutor()
-    }
-}
+         
