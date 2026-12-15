@@ -1,17 +1,21 @@
 package com.phoneuse.ui.settings
 
 import com.phoneuse.i18n.tr
+import android.Manifest
 import android.app.NotificationManager
 import android.app.role.RoleManager
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
+import androidx.core.content.ContextCompat
 import com.phoneuse.phone.PhoneUseNotificationListener
 import com.phoneuse.service.PhoneUseAccessibilityService
 
@@ -36,9 +40,16 @@ object Permissions {
             key, tr("Accessibility service", "접근성 서비스"), tr("Reads the screen and taps for you", "화면을 읽고 대신 눌러요"), accessibilityOn(context),
             tr("If OpenPhoneUse is greyed out in the list: Settings › Apps › OpenPhoneUse › top-right ⋮ › Allow restricted settings, then turn it on again.", "목록에서 OpenPhoneUse가 회색으로 막혀 있으면: 설정 › 애플리케이션 › OpenPhoneUse › 오른쪽 위 ⋮ › ‘제한된 설정 허용’ 후 다시 켜 주세요."),
         )
-        PermissionKey.ALL_FILES -> PermissionStatus(
-            key, tr("All files access", "모든 파일 접근"), tr("Tidies your Downloads and Photos folders", "다운로드·사진 폴더를 정리해요"), Environment.isExternalStorageManager(), null,
-        )
+        PermissionKey.ALL_FILES -> {
+            val hasStorage = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Environment.isExternalStorageManager()
+            } else {
+                ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+            }
+            PermissionStatus(
+                key, tr("All files access", "모든 파일 접근"), tr("Tidies your Downloads and Photos folders", "다운로드·사진 폴더를 정리해요"), hasStorage, null,
+            )
+        }
         PermissionKey.NOTIFICATIONS -> PermissionStatus(
             key, tr("Notifications", "알림"), tr("Tells you the result even when the app is closed", "앱을 닫아도 작업 결과를 알려줘요"),
             context.getSystemService(NotificationManager::class.java)?.areNotificationsEnabled() == true, null,
@@ -75,21 +86,29 @@ object Permissions {
         val pkg = Uri.parse("package:${context.packageName}")
         val candidates = when (key) {
             PermissionKey.ACCESSIBILITY -> listOf(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            PermissionKey.ALL_FILES -> listOf(
-                Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, pkg),
-                Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
-            )
+            PermissionKey.ALL_FILES -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                listOf(
+                    Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, pkg),
+                    Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
+                )
+            } else {
+                listOf(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg))
+            }
             PermissionKey.NOTIFICATIONS -> listOf(
                 Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
                 Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg),
             )
-            PermissionKey.NOTIFICATION_ACCESS -> listOf(
-                Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).putExtra(
-                    Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
-                    ComponentName(context, PhoneUseNotificationListener::class.java).flattenToString(),
-                ),
-                Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS),
-            )
+            PermissionKey.NOTIFICATION_ACCESS -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                listOf(
+                    Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).putExtra(
+                        Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
+                        ComponentName(context, PhoneUseNotificationListener::class.java).flattenToString(),
+                    ),
+                    Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS),
+                )
+            } else {
+                listOf(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            }
             PermissionKey.ASSISTANT -> listOf(
                 Intent(Settings.ACTION_VOICE_INPUT_SETTINGS),
                 Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS),
