@@ -428,4 +428,290 @@ class AccessibilityDeviceController(
         }
         return GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, ms.coerceIn(MIN_GESTURE_MS, MAX_GESTURE_MS)))
+                        .build()
+    }
+
+    private suspend fun dispatch(gesture: GestureDescription, ms: Long): Boolean {
+        val s = service()
+        val limit = ms.coerceIn(MIN_GESTURE_MS, MAX_GESTURE_MS) + GESTURE_SLACK_MS
+        return withTimeoutOrNull(limit) { dispatchUnbounded(s, gesture) } ?: false
+    }
+
+    private suspend fun dispatchUnbounded(s: PhoneUseAccessibilityService, gesture: GestureDescription): Boolean {
+        return suspendCancellableCoroutine { cont ->
+            val accepted = s.dispatchGesture(
+                gesture,
+                object : AccessibilityService.GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) {
+                        if (cont.isActive) cont.resume(true)
+                    }
+
+                    override fun onCancelled(gestureDescription: GestureDescription?) {
+                        if (cont.isActive) cont.resume(false)
+                    }
+                },
+                mainHandler,
+            )
+            if (!accepted && cont.isActive) cont.resume(false)
+        }
+    }
+
+    override suspend fun setText(node: UiNode, text: String): Boolean {
+        val s = service()
+        val reader = AccessibilityTreeReader(s)
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+        val live = reader.resolve(node)
+        if (live != null && live.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return true
+        val d = displayBounds(s)
+        val b = node.bounds.clippedTo(d.width(), d.height())
+        if (!tap(b.centerX, b.centerY)) return false
+        delay(200)
+        val focused = s.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
+        val ownWindow = focused.packageName?.toString() == AccessibilityTreeReader.OWN_PACKAGE
+        if (focused.isPassword || !focused.isEditable || ownWindow) return false
+        val fr = Rect()
+        focused.getBoundsInScreen(fr)
+        if (!Bounds(fr.left, fr.top, fr.right, fr.bottom).intersects(node.bounds)) return false
+        return focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+    }
+
+    override suspend fun imeEnter(node: UiNode): Boolean {
+        val live = AccessibilityTreeReader(service()).resolve(node) ?: return false
+        return live.performAction(AccessibilityAction.ACTION_IME_ENTER.id)
+    }
+
+    override suspend fun scroll(node: UiNode?, direction: String): Boolean {
+        val s = service()
+        if (direction !in DIRECTIONS) return false
+        if (node != null) {
+            val live = AccessibilityTreeReader(s).resolve(node)
+            if (live != null) {
+                val directional = when (direction) {
+                    "up" -> AccessibilityAction.ACTION_SCROLL_UP
+                    "down" -> AccessibilityAction.ACTION_SCROLL_DOWN
+                    "left" -> AccessibilityAction.ACTION_SCROLL_LEFT
+                    else -> AccessibilityAction.ACTION_SCROLL_RIGHT
+                }
+                val done = if (live.actionList.contains(directional)) {
+                    live.performAction(directional.id)
+                } else {
+                    val generic = if (direction == "down" || direction == "right") {
+                        AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                    } else {
+                        AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                    }
+                    live.performAction(generic)
+                }
+                if (done) return true
+            }
+            val b = node.bounds
+            val d = displayBounds(s)
+            val l = maxOf(b.left, 0)
+            val t = maxOf(b.top, 0)
+            val r = minOf(b.right, d.width())
+            val bt = minOf(b.bottom, d.height())
+            if (r <= l || bt <= t) return false
+            return swipeInside(l, t, r, bt, direction)
+        }
+        val m = displayBounds(s)
+        return swipeInside(0, 0, m.width(), m.height(), direction)
+    }
+
+    private suspend fun swipeInside(l: Int, t: Int, r: Int, b: Int, direction: String): Boolean {
+        val cx = (l + r) / 2
+        val cy = (t + b) / 2
+        val dx = ((r - l) * 0.3f).toInt()
+        val dy = ((b - t) * 0.3f).toInt()
+        return when (direction) {
+            "down" -> swipe(cx, cy + dy, cx, cy - dy)
+            "up" -> swipe(cx, cy - dy, cx, cy + dy)
+            "right" -> swipe(cx + dx, cy, cx - dx, cy)
+            "left" -> swipe(cx - dx, cy, cx + dx, cy)
+            else -> false
+        }
+    }
+        override suspend fun globalAction(action: GlobalAction): Boolean {
+        val code = when (action) {
+            GlobalAction.BACK -> AccessibilityService.GLOBAL_ACTION_BACK
+            GlobalAction.HOME -> AccessibilityService.GLOBAL_ACTION_HOME
+            GlobalAction.RECENTS -> AccessibilityService.GLOBAL_ACTION_RECENTS
+            GlobalAction.NOTIFICATIONS -> AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS
+            GlobalAction.QUICK_SETTINGS -> AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS
+        }
+        val s = service()
+        overlay?.releaseInputFocus()
+        return s.performGlobalAction(code)
+    }
+
+    override fun playingOrInCall(): Boolean {
+        val audio = PhoneUseAccessibilityService.instance?.getSystemService(AudioManager::class.java) ?: return false
+        return audio.isMusicActive || audio.mode == AudioManager.MODE_IN_CALL || audio.mode == AudioManager.MODE_IN_COMMUNICATION
+    }
+
+    override suspend fun launchApp(packageName: String, fresh: Boolean): Boolean {
+        val s = service()
+        val intent = s.packageManager.getLaunchIntentForPackage(packageName) ?: return false
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (fresh) intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        return start(s, intent)
+    }
+
+    override suspend fun openUri(uri: String): Boolean {
+        val s = service()
+        if (OpenUriPolicy.refusal(uri, s.packageName) != null) return false
+        val intent = try {
+            when {
+                uri.startsWith("intent:") -> Intent.parseUri(uri, Intent.URI_INTENT_SCHEME).apply {
+                    selector = null
+                    clipData = null
+                }
+                SETTINGS_ACTION.matches(uri) -> Intent(uri)
+                else -> Intent(Intent.ACTION_VIEW, Uri.parse(uri))
+            }
+        } catch (_: URISyntaxException) {
+            return false
+        }
+        if (intent.component?.packageName == s.packageName || intent.`package` == s.packageName) return false
+        if (intent.data?.authority?.startsWith(s.packageName) == true) return false
+        intent.flags = OpenUriPolicy.launchFlags(intent.action)
+        return start(s, intent)
+    }
+
+    private fun start(s: PhoneUseAccessibilityService, intent: Intent): Boolean =
+        try {
+            s.startActivity(intent)
+            true
+        } catch (_: ActivityNotFoundException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        } catch (_: IllegalArgumentException) {
+            false
+        }
+
+    override suspend fun installedApps(): List<AppInfo> {
+        val pm = service().packageManager
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        return withContext(Dispatchers.Default) {
+            pm.queryIntentActivities(intent, 0)
+                .distinctBy { it.activityInfo.packageName }
+                .map { AppInfo(it.activityInfo.packageName, it.loadLabel(pm).toString()) }
+        }
+    }
+
+    override suspend fun waitForIdle(timeoutMs: Long) {
+        val scaled = SETTLE.scaled(SettleSpeed.scale)
+        val policy = scaled.copy(capMs = minOf(scaled.capMs, timeoutMs))
+        settledSample = null
+        minStart = SystemClock.uptimeMillis()
+        lastSettled = service().idleWaiter.settle(policy, waitForChange = false, sample = ::sample)
+    }
+
+    override suspend fun settleAfterAction(baseline: String?, kind: SettleKind): String {
+        val (policy, _) = policies(kind, quick = false)
+        return settle(policy.scaled(SettleSpeed.scale), baseline) + awaitAppWindow()
+    }
+
+    override suspend fun settleQuick(baseline: String?, kind: SettleKind): QuickSettle {
+        val start = SystemClock.uptimeMillis()
+        val (quick, full) = policies(kind, quick = true)
+        val scale = SettleSpeed.scale
+        val how = settle(quick.scaled(scale), baseline) + awaitAppWindow()
+        val remaining = full.scaled(scale).capMs - (SystemClock.uptimeMillis() - start)
+        return QuickSettle(how, remaining.coerceAtLeast(0))
+    }
+
+    private fun policies(kind: SettleKind, quick: Boolean): Pair<SettlePolicy, SettlePolicy> {
+        val full = when (kind) {
+            SettleKind.ACTION -> SETTLE
+            SettleKind.APP -> APP_SETTLE
+            SettleKind.LINK -> LINK_SETTLE
+        }
+        if (!quick) return full to full
+        return when (kind) {
+            SettleKind.ACTION -> QUICK_SETTLE
+            SettleKind.APP -> QUICK_APP_SETTLE
+            SettleKind.LINK -> QUICK_LINK_SETTLE
+        } to full
+    }
+
+    private suspend fun settle(policy: SettlePolicy, baseline: String?): String {
+        val waiter = service().idleWaiter
+        settledSample = null
+        minStart = SystemClock.uptimeMillis()
+        val base = baseline?.let { shownStability(it.hashCode()) }
+        val how = waiter.settle(policy, waitForChange = true, baseline = base, sample = ::sample)
+        lastSettled = how
+        return how.name.lowercase()
+    }
+
+    private suspend fun awaitAppWindow(): String {
+        val kept = settledSample
+        if (kept != null && !kept.snap.truncated && hasWindow(kept.snap)) return ""
+        val s = service()
+        val start = SystemClock.uptimeMillis()
+        var polls = 0
+        while (true) {
+            val snap = read(s, notBefore = minStart, whole = true).snap
+            val waited = SystemClock.uptimeMillis() - start
+            if (hasWindow(snap)) return if (polls == 0) "" else "+window${waited}ms"
+            if (waited >= APP_WINDOW_WAIT_MS) return "+nowindow"
+            if (snap.packageName != null && waited >= BLANK_WAIT_MS) return "+blank"
+            polls++
+            delay(APP_WINDOW_POLL_MS)
+            minStart = SystemClock.uptimeMillis()
+        }
+    }
+
+    private fun hasWindow(snap: ScreenSnapshot) = snap.ownAppInFront || (snap.packageName != null && !ScreenBusy.isBlank(snap))
+
+    override suspend fun screenHash(): Int? {
+        val s = service()
+        val live = read(s, SystemClock.uptimeMillis() + SCREEN_HASH_BUDGET_MS)
+        if (live.snap.truncated) return null
+        val last = synchronized(shown) { shown.firstOrNull() }
+        return if (last != null && last.stability == live.stability) last.textHash else live.textHash
+    }
+
+    private suspend fun sample(deadline: Long): ScreenSample {
+        val s = service()
+        val r = read(s, deadline, notBefore = minStart)
+        val snap = r.snap
+        return ScreenSample(if (snap.truncated) 0 else r.stability, ScreenBusy.isBusy(snap), snap.truncated)
+    }
+
+    private companion object {
+        const val CLICK_PARENT_DEPTH = 3
+        const val TAP_MS = 50L
+        const val APP_WINDOW_WAIT_MS = 2000L
+        const val APP_WINDOW_POLL_MS = 100L
+        const val BLANK_WAIT_MS = 1000L
+        const val LONG_PRESS_MS = 600L
+        const val MAX_EDGE = 1280
+        const val MIN_GESTURE_MS = 1L
+        const val MAX_GESTURE_MS = 10_000L
+        const val EDGE_SIDE_DP = 40
+        const val EDGE_TOP_DP = 48
+        const val EDGE_BOTTOM_DP = 56
+        val DIRECTIONS = setOf("up", "down", "left", "right")
+        val SETTINGS_ACTION = Regex("""^android\.settings\.[A-Z_]+$""")
+        val SETTLE = SettlePolicy()
+        val APP_SETTLE = SettlePolicy(firstEventMs = 1500, quietMs = 300, capMs = 3000, animatedCapMs = 2000, sampleFromMs = 1500)
+        val LINK_SETTLE = SettlePolicy(firstEventMs = 800, quietMs = 300, capMs = 3000, animatedCapMs = 1500, sampleFromMs = 800)
+        val QUICK_SETTLE = SettlePolicy(firstEventMs = 250, quietMs = 150, capMs = 600, animatedCapMs = 400)
+        val QUICK_APP_SETTLE = SettlePolicy(firstEventMs = 600, quietMs = 300, capMs = 1200, animatedCapMs = 900, sampleFromMs = 600)
+        val QUICK_LINK_SETTLE = SettlePolicy(firstEventMs = 400, quietMs = 300, capMs = 1200, animatedCapMs = 800, sampleFromMs = 400)
+        const val SAMPLE_REUSE_MS = 400L
+        const val CAP_REUSE_MS = 250L
+        const val READ_BUDGET_MS = 4000L
+        const val SCREEN_HASH_BUDGET_MS = 400L
+        const val SHOWN_KEPT = 4
+        const val GESTURE_SLACK_MS = 2000L
+        const val SCREENSHOT_TIMEOUT_MS = 3000L
+        val SHOT_EXECUTOR: java.util.concurrent.Executor = Dispatchers.Default.asExecutor()
+    }
+}
+
          
