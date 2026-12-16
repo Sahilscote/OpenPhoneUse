@@ -21,11 +21,11 @@ enum class Settled { NO_CHANGE, QUIET, STABLE, ANIMATED, CAP }
  * so it must not count as stable early).
  */
 data class SettlePolicy(
-    val firstEventMs: Long = 320,
-    val quietMs: Long = 100,
-    val capMs: Long = 750,
-    val stableGapMs: Long = 90,
-    val animatedCapMs: Long = 400,
+    val firstEventMs: Long = 600,
+    val quietMs: Long = 200,
+    val capMs: Long = 1500,
+    val stableGapMs: Long = 150,
+    val animatedCapMs: Long = 800,
     val sampleFromMs: Long = 0,
 ) {
     /**
