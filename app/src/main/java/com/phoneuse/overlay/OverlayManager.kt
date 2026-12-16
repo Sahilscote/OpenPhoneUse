@@ -5,8 +5,10 @@ import android.content.Intent
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Gravity
 import android.view.View
@@ -186,7 +188,7 @@ class OverlayManager(private val service: PhoneUseAccessibilityService) : Overla
         wm.addView(dockView, dp)
         dock = dockView
         dockParams = dp
-        dockFitInsets = dp.fitInsetsTypes
+        dockFitInsets = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) dp.fitInsetsTypes else 0
         dockView.addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
             if (r - l != oldR - oldL || b - t != oldB - oldT) positionHandoff()
         }
@@ -261,7 +263,6 @@ class OverlayManager(private val service: PhoneUseAccessibilityService) : Overla
         }
     }
 
-
     /** False while the user drives the phone themselves (hand-off). */
     override fun setBlocking(enabled: Boolean) = onMain {
         blocking = enabled
@@ -273,7 +274,6 @@ class OverlayManager(private val service: PhoneUseAccessibilityService) : Overla
         var hidesDock = false
         var entered = false
         try {
-            // Not cancellable: the increment and the finally below must stay balanced.
             withContext(NonCancellableMain) {
                 dropInputFocus()
                 hidesDock = starts.any { (x, y) -> isInDock(x, y) }
@@ -304,7 +304,6 @@ class OverlayManager(private val service: PhoneUseAccessibilityService) : Overla
                 entered = true
                 applyState()
             }
-            // The dock and glow must be gone from the screen, not just marked hidden: wait for their next frame.
             awaitFramesCommitted(listOfNotNull(dock, border))
             delay(APPLY_DELAY_MS)
             return block()
@@ -318,19 +317,11 @@ class OverlayManager(private val service: PhoneUseAccessibilityService) : Overla
         }
     }
 
-    /**
-     * Waits until the blocker's new flags reached the screen: its next frame is committed (the window was relaid
-     * out with them), then one more frame for input to follow. A fixed delay was not enough on a busy phone:
-     * the gesture landed on the blocker and was lost while it reported success.
-     */
     private suspend fun awaitBlockerApplied(alsoDock: Boolean = false) {
-        // A tap under the dock (a bottom bar's Delete, a camera shutter) also waits for the dock to stop taking
-        // touches; waiting for the blocker alone let the gesture land on the dock and vanish while reporting OK.
         awaitFramesCommitted(listOfNotNull(blocker, dock.takeIf { alsoDock }))
         delay(APPLY_DELAY_MS)
     }
 
-    /** Waits (at most [APPLIED_TIMEOUT_MS]) until each of [views] committed its next frame. */
     private suspend fun awaitFramesCommitted(views: List<View>) {
         if (views.isEmpty()) return
         withTimeoutOrNull(APPLIED_TIMEOUT_MS) {
@@ -345,7 +336,6 @@ class OverlayManager(private val service: PhoneUseAccessibilityService) : Overla
         }
     }
 
-    /** Touch marks the border layer draws (see [TouchMarks]); each removes itself after [TOUCH_MARK_MS]. */
     val touches = MutableStateFlow<List<TouchMark>>(emptyList())
     private var touchIds = 0L
 
@@ -364,7 +354,6 @@ class OverlayManager(private val service: PhoneUseAccessibilityService) : Overla
         if (changed) delay(APPLY_DELAY_MS)
     }
 
-    /** Main thread. Makes the dock non-focusable again and clears its text-field focus. True if it was focusable. */
     private fun dropInputFocus(): Boolean {
         focusClears.value++
         if (!inputFocusable) return false
@@ -374,7 +363,6 @@ class OverlayManager(private val service: PhoneUseAccessibilityService) : Overla
     }
 
     private fun isInDock(x: Int, y: Int): Boolean {
-
         val d = dock ?: return false
         if (d.visibility != View.VISIBLE) return false
         val loc = IntArray(2)
@@ -401,12 +389,13 @@ class OverlayManager(private val service: PhoneUseAccessibilityService) : Overla
         params.x = 0
         params.width = if (id == null) WindowManager.LayoutParams.MATCH_PARENT else WindowManager.LayoutParams.WRAP_CONTENT
         params.gravity = if (id == null) Gravity.BOTTOM else Gravity.TOP or Gravity.CENTER_HORIZONTAL
-        // Handoff positions use display coordinates. Apply the safe insets once, in positionHandoff.
         params.flags = withFlag(params.flags, WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN, id != null)
-        params.fitInsetsTypes = if (id == null) dockFitInsets else 0
-        params.layoutInDisplayCutoutMode = if (id == null) {
-            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
-        } else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            params.fitInsetsTypes = if (id == null) dockFitInsets else 0
+            params.layoutInDisplayCutoutMode = if (id == null) {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+            } else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        }
         if (id != null) {
             inputFocusable = false
             service.refreshIgnoredWindows()
@@ -415,12 +404,10 @@ class OverlayManager(private val service: PhoneUseAccessibilityService) : Overla
         applyState()
     }
 
-    /** Window metadata, without reading nodes from a dialog or keyboard that opens during handoff. */
     internal fun onHandoffWindowsChanged(windows: List<AccessibilityWindowInfo>) {
         if (handoffId == null) return
         val next = HandoffWindows.from(windows.map { HandoffWindow(it.id, it.type, it.layer, it.frame()) })
         if (next == handoffWindows) return
-        // A dialog or keyboard can replace the controls the user had moved the bar away from.
         if (next.appIds != handoffWindows.appIds || (next.keyboard == null) != (handoffWindows.keyboard == null)) {
             movedFrom = null
             handoffAtBottom = false
@@ -439,7 +426,6 @@ class OverlayManager(private val service: PhoneUseAccessibilityService) : Overla
         val v = dock ?: return
         val loc = IntArray(2)
         v.getLocationOnScreen(loc)
-        // Even a control absent from the tree can be reached by vacating the current touch region.
         positionHandoff(moveFrom = Bounds(loc[0], loc[1], loc[0] + v.width, loc[1] + v.height))
     }
 
@@ -447,19 +433,44 @@ class OverlayManager(private val service: PhoneUseAccessibilityService) : Overla
         if (handoffId == null) return
         val v = dock ?: return
         val p = dockParams ?: return
-        val metrics = wm.currentWindowMetrics
-        val display = metrics.bounds
-        val insets = metrics.windowInsets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-        val area = Bounds(
-            display.left + insets.left, display.top + insets.top,
-            display.right - insets.right, display.bottom - insets.bottom,
-        )
-        val ime = handoffWindows.keyboard
         val density = service.resources.displayMetrics.density
+
+        val area: Bounds
+        val displayWidth: Int
+        val displayHeight: Int
+        val displayTop: Int
+        val displayCenterX: Int
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val metrics = wm.currentWindowMetrics
+            val display = metrics.bounds
+            val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
+                WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(),
+            )
+            area = Bounds(
+                display.left + insets.left, display.top + insets.top,
+                display.right - insets.right, display.bottom - insets.bottom,
+            )
+            displayWidth = display.width()
+            displayHeight = display.height()
+            displayTop = display.top
+            displayCenterX = display.centerX()
+        } else {
+            val dm = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay.getRealMetrics(dm)
+            val statusBarH = (24 * density).roundToInt()
+            area = Bounds(0, statusBarH, dm.widthPixels, dm.heightPixels)
+            displayWidth = dm.widthPixels
+            displayHeight = dm.heightPixels
+            displayTop = 0
+            displayCenterX = dm.widthPixels / 2
+        }
+
+        val ime = handoffWindows.keyboard
         val minHeight = (HANDOFF_BAR_COLLAPSED_DP * density).roundToInt()
         if (moveFrom != null) movedFrom = moveFrom
         val usable = handoffArea(area, ime, minHeight, movedFrom)
-        // Bound the expanded instructions as well. Move needs room to uncover the previous footprint.
         handoffSize = IntSize(
             (usable.right - usable.left).coerceAtLeast(0),
             handoffBarMaxHeight(usable.bottom - usable.top, minHeight),
@@ -467,14 +478,14 @@ class OverlayManager(private val service: PhoneUseAccessibilityService) : Overla
         if (moveFrom != null) {
             handoffAtBottom = moveFrom.centerY <= usable.centerY
         }
-        val controls = service.controller.lastShownControls(handoffWindows, display.width(), display.height())
+        val controls = service.controller.lastShownControls(handoffWindows, displayWidth, displayHeight)
         val dialog = handoffWindows.dialog?.takeUnless { it.contains(usable) }
         val avoid = controls.targets + listOfNotNull(dialog, movedFrom)
         val containers = controls.containers + listOfNotNull(ime?.takeUnless { it.contains(usable) })
         val y = handoffBarTop(
             usable, v.width, v.height, avoid, handoffAtBottom, containers, clearance = (8 * density).roundToInt(),
-        ) - display.top
-        val x = usable.centerX - display.centerX()
+        ) - displayTop
+        val x = usable.centerX - displayCenterX
         if (p.x != x || p.y != y) {
             p.x = x
             p.y = y
@@ -482,7 +493,6 @@ class OverlayManager(private val service: PhoneUseAccessibilityService) : Overla
         }
     }
 
-    /** Recomputes flags and visibility of all windows from the current counters. Main thread only. */
     private fun applyState() {
         if (!shown) return
         blocker?.let { v ->
@@ -491,22 +501,18 @@ class OverlayManager(private val service: PhoneUseAccessibilityService) : Overla
             p.flags = withFlag(p.flags, WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE, !touchable)
             update(v, p)
         }
-        // Hidden for a capture by alpha, not visibility: the view keeps drawing (an empty frame), so the frame
-        // commit that awaitFramesCommitted waits for comes promptly.
         border?.alpha = if (captureDepth > 0) 0f else 1f
         dock?.let { v ->
             val p = dockParams ?: return@let
             p.flags = withFlag(p.flags, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, !inputFocusable)
             val dockHidden = dockHideDepth > 0 || listening
             p.flags = withFlag(p.flags, WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE, dockHidden)
-            // Hidden by alpha, not visibility, like the border: it keeps drawing, so its frame commit comes promptly.
             v.alpha = if (captureDepth > 0 || dockHidden) 0f else 1f
             update(v, p)
         }
     }
 
     private fun update(v: View, p: WindowManager.LayoutParams) {
-        // The "windows changed" event this causes is ours, not the app's (see IdleWaiter.ownWindowsChanged).
         service.idleWaiter.ownWindowsChanged()
         try {
             wm.updateViewLayout(v, p)
@@ -515,7 +521,6 @@ class OverlayManager(private val service: PhoneUseAccessibilityService) : Overla
         }
     }
 
-    /** Re-applies layout params after a display change (fold/unfold, rotation). */
     private fun relayout() {
         positionHandoff()
         blocker?.let { v -> blockerParams?.let { update(v, it) } }
@@ -534,7 +539,9 @@ class OverlayManager(private val service: PhoneUseAccessibilityService) : Overla
                 if (touchable) 0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
             PixelFormat.TRANSLUCENT,
         ).apply {
-            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
             title = if (touchable) "PhoneUse blocker" else "PhoneUse border"
         }
 
@@ -544,7 +551,6 @@ class OverlayManager(private val service: PhoneUseAccessibilityService) : Overla
             setViewTreeSavedStateRegistryOwner(owner)
             setViewTreeViewModelStoreOwner(owner)
             setContent {
-                // Loaded at process start, long before an overlay can come up; SYSTEM only covers a cold read.
                 val mode by AppGraph.themeMode.collectAsState()
                 PhoneUseTheme(isDark(mode ?: ThemeMode.SYSTEM)) { content() }
             }
@@ -557,12 +563,9 @@ class OverlayManager(private val service: PhoneUseAccessibilityService) : Overla
     private fun withFlag(flags: Int, flag: Int, on: Boolean): Int = if (on) flags or flag else flags and flag.inv()
 
     private companion object {
-        /** A run never holds the screen on longer than this, even if the overlay is never hidden. */
         const val TAG = "PhoneUse"
         const val APPLY_DELAY_MS = 32L
-        /** The longest a gesture waits for the blocker to stop taking touches (a frame that never comes). */
         const val APPLIED_TIMEOUT_MS = 400L
-        /** How long a touch mark stays on screen. */
         const val TOUCH_MARK_MS = 700L
         const val DOCK_BASE_FLAGS = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
         val NonCancellableMain = Dispatchers.Main + kotlinx.coroutines.NonCancellable
