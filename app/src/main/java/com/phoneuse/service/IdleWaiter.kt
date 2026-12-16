@@ -21,11 +21,11 @@ enum class Settled { NO_CHANGE, QUIET, STABLE, ANIMATED, CAP }
  * so it must not count as stable early).
  */
 data class SettlePolicy(
-    val firstEventMs: Long = 600,
-    val quietMs: Long = 150,
-    val capMs: Long = 1500,
-    val stableGapMs: Long = 120,
-    val animatedCapMs: Long = 700,
+    val firstEventMs: Long = 320,
+    val quietMs: Long = 100,
+    val capMs: Long = 750,
+    val stableGapMs: Long = 90,
+    val animatedCapMs: Long = 400,
     val sampleFromMs: Long = 0,
 ) {
     /**
@@ -45,12 +45,10 @@ data class SettlePolicy(
         return if (now - lastEvent >= quietMs) Settled.QUIET else null
     }
 
-    /** This policy scaled for Settings "조작 속도" (0.7, 1 or 1.4): caps by [scale], settle gaps only when slower. */
+    /** This policy scaled for Settings speed: caps by [scale], settle gaps only when slower. */
     fun scaled(scale: Double): SettlePolicy {
         if (scale == 1.0) return this
         fun ms(v: Long, s: Double) = Math.round(v * s)
-        // "빠르게" only gives up sooner; the quiet and stable gaps that decide "the screen has settled" never
-        // shrink, so a fast setting cannot read a screen that is still moving. "느리게" stretches every wait.
         val gaps = maxOf(scale, 1.0)
         return SettlePolicy(
             ms(firstEventMs, scale), ms(quietMs, gaps), ms(capMs, scale), ms(stableGapMs, gaps),
@@ -59,7 +57,7 @@ data class SettlePolicy(
     }
 }
 
-/** Settings "조작 속도", kept in step with the setting by AppGraph; read on every settle. */
+/** Settings speed scale, kept in step with the setting by AppGraph; read on every settle. */
 object SettleSpeed {
     @Volatile
     var scale: Double = 1.0
@@ -74,11 +72,6 @@ data class ScreenSample(val hash: Int, val busy: Boolean, val truncated: Boolean
 
 /**
  * Tracks UI activity (accessibility events) and waits for the UI to settle.
- *
- * Not every event counts. Ignored: our own app and overlay (it toggles its window flags around every gesture),
- * windows the service marks as noise ([ignoredWindows]: status bar, navigation bar, keyboard), views that draw
- * continuously (map, video and camera surfaces), and content changes from any source that has fired without a
- * break for [ANIMATION_STREAK_MS] (a map camera, a player's clock, a banner): it is animating, not loading.
  */
 class IdleWaiter(private val clock: () -> Long) {
     @Volatile
@@ -107,12 +100,6 @@ class IdleWaiter(private val clock: () -> Long) {
     @Volatile
     private var lastAnimated = Long.MIN_VALUE
 
-    /**
-     * Records UI activity of [eventType] from [packageName], window [windowId] (-1 = unknown), source class
-     * [className]. Only changes of content, window state, windows or scroll position count: a click, focus or
-     * selection event fires as soon as a view is touched, before anything changes, so it would end the wait on
-     * the old screen. See the class comment for the sources that are ignored.
-     */
     fun onEvent(
         packageName: CharSequence? = null,
         eventType: Int = TYPE_WINDOW_CONTENT_CHANGED,
@@ -127,8 +114,6 @@ class IdleWaiter(private val clock: () -> Long) {
         if (eventType == TYPE_WINDOWS_CHANGED && packageName == null &&
             own != Long.MIN_VALUE && now - own in 0..OWN_CHANGE_MS
         ) return
-        // A new window or page always counts, and so does scrolling (a fling ends, and the list must have stopped
-        // before it is read); content changes may be an animation.
         if (eventType != TYPE_WINDOW_CONTENT_CHANGED) {
             lastEvent = now
             return
@@ -154,18 +139,6 @@ class IdleWaiter(private val clock: () -> Long) {
         now - s.start >= ANIMATION_STREAK_MS
     }
 
-    /**
-     * Waits per [policy]. Once a UI event came, [sample] is taken about every [SettlePolicy.stableGapMs], and a
-     * QUIET, STABLE or ANIMATED end needs the newest sample to agree:
-     * - it must not show loading (a spinner or "로딩"/"loading" text); then the wait goes on to the cap;
-     * - before [SettlePolicy.firstEventMs] it must differ from [baseline] (the hash of the screen the action was
-     *   aimed at): an unchanged screen that soon more likely means the change has not shown yet;
-     * - it must be complete (not cut short by its deadline).
-     * STABLE = two samples in a row with the same hash.
-     *
-     * The cap is a deadline: [sample] is given it and must return by then (a read stops early, marked
-     * truncated), and no sample starts when the previous one took longer than the time left.
-     */
     suspend fun settle(
         policy: SettlePolicy,
         waitForChange: Boolean,
@@ -188,7 +161,6 @@ class IdleWaiter(private val clock: () -> Long) {
                 delay(pause(now, deadline))
                 continue
             }
-            // A sample is due every stableGapMs, and a QUIET end needs one taken after the latest event.
             val due = lastAt == Long.MIN_VALUE || now - lastAt >= policy.stableGapMs ||
                 (decision == Settled.QUIET && lastAt < event)
             if (due && now + cost < deadline) {
@@ -220,21 +192,14 @@ class IdleWaiter(private val clock: () -> Long) {
     private fun animatingSince(t: Long): Boolean = lastAnimated.let { it != Long.MIN_VALUE && it >= t }
 
     companion object {
-        private const val POLL_MS = 30L
+        private const val POLL_MS = 25L
         private const val OWN_PACKAGE = "com.phoneuse"
-
-        /** Our overlay's own window changes arrive this soon after it made them. */
         const val OWN_CHANGE_MS = 150L
-
-        /** A source that fires with gaps of at most [STREAK_GAP_MS] for this long is animating. */
-        const val ANIMATION_STREAK_MS = 800L
-        const val STREAK_GAP_MS = 250L
-
-        /** "Still animating" = an animating source fired this recently. */
-        private const val ANIMATED_RECENT_MS = 300L
+        const val ANIMATION_STREAK_MS = 650L
+        const val STREAK_GAP_MS = 220L
+        private const val ANIMATED_RECENT_MS = 250L
         private const val MAX_STREAKS = 64
 
-        // AccessibilityEvent types (the values are part of the platform API).
         const val TYPE_VIEW_CLICKED = 0x1
         const val TYPE_VIEW_FOCUSED = 0x8
         const val TYPE_WINDOW_STATE_CHANGED = 0x20
