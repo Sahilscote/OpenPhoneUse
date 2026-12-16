@@ -259,7 +259,7 @@ class AgentRunner(
      * [Source.CARD]). [suggested]: [text] is a side-button suggestion the model wrote from the screen, so it is
      * never taken as the user's authorization to send (like a card button).
      */
-    fun send(
+        fun send(
         conversationId: Long?,
         text: String,
         source: Source,
@@ -269,10 +269,14 @@ class AgentRunner(
         /** No "already running" toast: a routine firing in the background defers its run by itself. */
         quiet: Boolean = source == Source.ROUTINE,
     ): Boolean {
+        if (LocalFastPath.tryHandle(context, text, source)) {
+            return true
+        }
         if (source == Source.ASSIST && PhoneUseAccessibilityService.instance?.overlay == null) {
             if (!quiet) toast(if (running.value) tr("Already running", "이미 실행 중이에요") else NO_SERVICE)
             return false
         }
+        
         val files = source.allowed(attachments)
         var overlay: OverlaySession? = null
         // Atomic: the slot is taken and the job published together, and an older run's completion frees the slot
