@@ -37,7 +37,7 @@ object TreeCompressor {
         val label = truncate(fullLabel)
     }
 
-    fun compress(s: ScreenSnapshot, maxElements: Int = 300): CompressedScreen {
+    fun compress(s: ScreenSnapshot, maxElements: Int = 160): CompressedScreen {
         val entries = ArrayList<Entry>()
         val absorbed: MutableSet<UiNode> = Collections.newSetFromMap(IdentityHashMap())
         for (root in s.roots) collect(root, s, entries, absorbed)
@@ -90,8 +90,6 @@ object TreeCompressor {
         return sb.toString()
     }
 
-
-
     private fun ownText(n: UiNode): String? =
         n.text?.takeIf { it.isNotBlank() } ?: n.contentDescription?.takeIf { it.isNotBlank() }
 
@@ -143,12 +141,6 @@ object TreeCompressor {
         for (c in n.children) gather(c, s, parts, absorbed)
     }
 
-    /**
-     * A hash of what the screen shows, for deciding whether it changed: app windows only (not the status bar's
-     * clock or speed meter), no coordinates (a marker or sheet that moves a few px is not a new screen), digits in
-     * short labels as 0 ("0:12", "1.2 KB/s", "350 m" tick on their own), and nothing inside a map, video or other
-     * surface view. Equal hashes = the same screen to act on, not byte-equal model text.
-     */
     fun stabilityHash(s: ScreenSnapshot): Int {
         var h = 17
         h = 31 * h + (s.packageName?.hashCode() ?: 0)
@@ -185,7 +177,6 @@ object TreeCompressor {
 
     private val DIGIT = Regex("[0-9]")
 
-    /** Short labels change on their own when they hold a clock, a counter or a speed; their digits do not count. */
     private fun stableLabel(raw: String): String {
         val t = normalize(raw)
         return if (t.length <= VOLATILE_LABEL) DIGIT.replace(t, "0") else t
@@ -193,7 +184,6 @@ object TreeCompressor {
 
     private const val VOLATILE_LABEL = 16
 
-    /** A view that draws continuously (a map, video or camera surface): what is inside it moves on its own. */
     fun isSurface(className: String?): Boolean {
         val c = className ?: return false
         val simple = c.substringAfterLast('.')
@@ -204,7 +194,6 @@ object TreeCompressor {
 
     private fun normalize(raw: String): String = raw.replace(Regex("\\s+"), " ").trim().replace('"', '\'')
 
-    /** Cuts to [MAX_LABEL] chars ending in "...", never splitting a surrogate pair. */
     private fun truncate(t: String): String {
         if (t.length <= MAX_LABEL) return t
         var cut = MAX_LABEL - 3
