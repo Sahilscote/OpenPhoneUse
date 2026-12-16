@@ -2,7 +2,6 @@ package com.phoneuse.service
 
 import android.Manifest
 import android.accessibilityservice.AccessibilityService
-
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -44,6 +43,9 @@ class PhoneUseAccessibilityService : AccessibilityService() {
     var overlay: OverlayManager? = null
         private set
 
+    var floatingBall: FloatingBallController? = null
+        private set
+
     /** The controller shared by everything in the process; it routes gestures/screenshots through [overlay]. */
     val controller = AccessibilityDeviceController(this)
 
@@ -52,6 +54,11 @@ class PhoneUseAccessibilityService : AccessibilityService() {
         instance = this
         _connected.value = true
         rebuildOverlay()
+        floatingBall?.destroy()
+        floatingBall = FloatingBallController(this).also {
+            FloatingBallController.activeInstance = it
+            it.start()
+        }
         debugReceiver?.let { runCatching { unregisterReceiver(it) } }
         debugReceiver = null
         if (BuildConfig.DEBUG) registerDebugReceiver()
@@ -151,6 +158,8 @@ class PhoneUseAccessibilityService : AccessibilityService() {
     }
 
     private fun clear() {
+        floatingBall?.destroy()
+        floatingBall = null
         overlay?.destroy()
         overlay = null
         controller.overlay = null
