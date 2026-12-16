@@ -698,11 +698,12 @@ class AccessibilityDeviceController(
         val DIRECTIONS = setOf("up", "down", "left", "right")
         val SETTINGS_ACTION = Regex("""^android\.settings\.[A-Z_]+$""")
         val SETTLE = SettlePolicy()
-        val APP_SETTLE = SettlePolicy(firstEventMs = 1500, quietMs = 300, capMs = 3000, animatedCapMs = 2000, sampleFromMs = 1500)
-        val LINK_SETTLE = SettlePolicy(firstEventMs = 800, quietMs = 300, capMs = 3000, animatedCapMs = 1500, sampleFromMs = 800)
-        val QUICK_SETTLE = SettlePolicy(firstEventMs = 250, quietMs = 150, capMs = 600, animatedCapMs = 400)
-        val QUICK_APP_SETTLE = SettlePolicy(firstEventMs = 600, quietMs = 300, capMs = 1200, animatedCapMs = 900, sampleFromMs = 600)
-        val QUICK_LINK_SETTLE = SettlePolicy(firstEventMs = 400, quietMs = 300, capMs = 1200, animatedCapMs = 800, sampleFromMs = 400)
+            val APP_SETTLE = SettlePolicy(firstEventMs = 700, quietMs = 180, capMs = 1400, animatedCapMs = 900, sampleFromMs = 600)
+        val LINK_SETTLE = SettlePolicy(firstEventMs = 450, quietMs = 180, capMs = 1200, animatedCapMs = 700, sampleFromMs = 400)
+        val QUICK_SETTLE = SettlePolicy(firstEventMs = 180, quietMs = 100, capMs = 380, animatedCapMs = 260)
+        val QUICK_APP_SETTLE = SettlePolicy(firstEventMs = 350, quietMs = 180, capMs = 700, animatedCapMs = 500, sampleFromMs = 350)
+        val QUICK_LINK_SETTLE = SettlePolicy(firstEventMs = 250, quietMs = 180, capMs = 650, animatedCapMs = 450, sampleFromMs = 250)
+        
         const val SAMPLE_REUSE_MS = 400L
         const val CAP_REUSE_MS = 250L
         const val READ_BUDGET_MS = 4000L
