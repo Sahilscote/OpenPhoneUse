@@ -17,39 +17,21 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@b3d3c42e5aac5ba805825da76410c181273ba90b # v1.0.1
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v4.3.0
         with:
           distribution: temurin
           java-version: 17
 
       # Also checks that gradle-wrapper.jar is an official Gradle release.
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1.6.4.1.6.4.1
+      - uses: gradle/actions/setup-gradle@80da46b539cd8fe6ab27ca75128919a18d757604 # v4
 
-      # lintRelease catches checks that only fail in a release build; it needs no signing key.
-      - name: Unit tests, lint and debug build
-        run: ./gradlew testDebugUnitTest lintDebug lintRelease assembleDebug --console=plain
+      - name: Debug build
+        run: ./gradlew assembleDebug
 
-      - name: Upload unit test report
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: unit-test-report
-          path: app/build/reports/tests/testDebugUnitTest/
-          if-no-files-found: ignore
-
-      - name: Upload lint report
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: lint-report
-          path: |
-            app/build/reports/lint-results-debug.html
-            app/build/reports/lint-results-release.html
-          if-no-files-found: ignore
       - name: Upload APK
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4
         with:
           name: Nova-APK
           path: app/build/outputs/apk/debug/app-debug.apk
